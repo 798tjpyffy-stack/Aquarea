@@ -292,7 +292,7 @@ def estimate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # threshold of the highest possible target, the 3-min thermo-off timer is running
         near = None
         if nxt == "ON" and has_target:
-            if w - t_high >= THERMO_OFF_K:
+            if w - t_high >= THERMO_OFF_K and above_since is not None:  # None: defrost hold
                 near = "ABOVE"
             elif w - t_low >= THERMO_OFF_K - 1:
                 near = "NEAR"
