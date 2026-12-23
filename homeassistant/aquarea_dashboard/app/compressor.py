@@ -97,7 +97,9 @@ def defrost_hold_until(rows: list[dict[str, Any]], now: dt.datetime, defrost_now
 def power_segments(rows: list[dict[str, Any]], times: list[float]) -> list[PowerSegment]:
     """Average power between consecutive changes of today's kWh total (the cloud
     updates it in steps); the first step after a start has no known start. After
-    the reset at local midnight the total counts from midnight."""
+    the reset at local midnight the total counts from midnight; a first value within
+    POWER_LAG_MS after it may hold a step from before midnight, so it only starts the
+    next segment."""
     segments: list[PowerSegment] = []
     prev_e: float | None = None
     prev_t: float | None = None
@@ -111,7 +113,8 @@ def power_segments(rows: list[dict[str, Any]], times: list[float]) -> list[Power
             midnight = dt.datetime.combine(day, dt.time()).timestamp() * 1000
             if prev_t is not None and prev_t < midnight:  # new day
                 if e > 0 and t > midnight:
-                    segments.append(PowerSegment(midnight, t, e / ((t - midnight) / 3_600_000)))
+                    if t - midnight >= POWER_LAG_MS:
+                        segments.append(PowerSegment(midnight, t, e / ((t - midnight) / 3_600_000)))
                     last_change = t
                 else:
                     last_change = midnight

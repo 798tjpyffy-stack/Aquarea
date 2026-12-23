@@ -612,7 +612,8 @@ function historyChart(rows) {
   const xTicks = narrow ? 3 : 6;
   // Average power between consecutive changes of today's kWh total (the cloud
   // updates it in steps); the first step after a start has no known start. After
-  // the reset at local midnight the total counts from midnight.
+  // the reset at local midnight the total counts from midnight; a first value within
+  // 15 min after it may hold a step from before midnight (as in compressor.py).
   const power = [];
   let prevE = null, lastChange = null;
   for (const p of pts) {
@@ -622,7 +623,7 @@ function historyChart(rows) {
       const midnight = new Date(p.t).setHours(0, 0, 0, 0);
       if (prevE.t < midnight) { // new day
         if (e > 0 && p.t > midnight) {
-          power.push({ from: midnight, to: p.t, kw: e / ((p.t - midnight) / 3_600_000) });
+          if (p.t - midnight >= 15 * 60_000) power.push({ from: midnight, to: p.t, kw: e / ((p.t - midnight) / 3_600_000) });
           lastChange = p;
         } else {
           lastChange = { t: midnight };
