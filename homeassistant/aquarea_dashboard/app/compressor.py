@@ -135,10 +135,12 @@ def estimate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     times = [t for t, _ in pts]
     power = power_segments([r for _, r in pts], times)
 
-    def power_at(t: float) -> PowerSegment | None:
-        return next((s for s in power if s.start < t <= s.end), None)
-
     seg_starts = [s.start for s in power]
+    seg_ends = [s.end for s in power]
+
+    def power_at(t: float) -> PowerSegment | None:
+        k = bisect.bisect_left(seg_ends, t)
+        return power[k] if k < len(power) and power[k].start < t else None
 
     def running_from(t0: float) -> PowerSegment | None:
         """The first avg power starting at t0 (or up to 2 * POWER_LAG_MS later) if it

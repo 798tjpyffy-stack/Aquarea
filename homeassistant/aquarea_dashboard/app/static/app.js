@@ -573,30 +573,69 @@ function svg(tag, attrs = {}, ...children) {
   return node;
 }
 
+// Cached per device: the chart stays visible while new data loads. Long ranges
+// barely change, so they are reloaded less often than the 1-min refresh.
+const historyViews = new Map();
+const LONG_RANGE_RELOAD_MS = 10 * 60_000;
 function historyView(deviceId) {
+  let view = historyViews.get(deviceId);
+  if (!view) {
+    view = buildHistoryView(deviceId);
+    historyViews.set(deviceId, view);
+  }
+  view.update();
+  return view.node;
+}
+
+// Rows from the column format of /api/history.
+function historyRows({ t, columns, names }) {
+  const rows = t.map((ms) => ({ t: ms }));
+  for (const [key, values] of Object.entries(columns)) {
+    const texts = names[key];
+    values.forEach((v, i) => { rows[i][key] = texts && v !== null ? texts[v] : v; });
+  }
+  return rows;
+}
+
+function buildHistoryView(deviceId) {
   const ranges = [[6, "6 h"], [12, "12 h"], [24, "24 h"], [24 * 7, "7 days"], [24 * 30, "30 days"], [0, "All"]];
   const tabs = el("div", { class: "tabs" });
-  const body = el("div", {}, el("p", { class: "muted", text: "Loading history…" }));
+  const body = el("div");
+  let request = 0, loadedAt = 0;
 
   async function load(hours) {
+    const current = ++request;
     historyHours = hours;
+    loadedAt = Date.now();
     for (const b of tabs.children) b.classList.toggle("active", Number(b.dataset.hours) === hours);
     try {
       const params = new URLSearchParams({ hours: String(hours), device_id: deviceId });
-      const { rows } = await api(`api/history?${params}`);
-      body.replaceChildren(historyChart(rows));
+      const data = await api(`api/history?${params}`);
+      if (current !== request) return; // another range was chosen meanwhile
+      body.replaceChildren(historyChart(historyRows(data)));
     } catch (e) {
+      if (current !== request) return;
+      loadedAt = 0;
       body.replaceChildren(el("p", { class: "error", text: e.message }));
     }
   }
   for (const [hours, label] of ranges) {
     const b = el("button", { type: "button", text: label });
     b.dataset.hours = String(hours);
-    b.addEventListener("click", () => load(hours));
+    b.addEventListener("click", () => {
+      body.replaceChildren(el("p", { class: "muted", text: "Loading history…" }));
+      load(hours);
+    });
     tabs.append(b);
   }
-  load(historyHours);
-  return el("div", {}, tabs, body);
+  body.append(el("p", { class: "muted", text: "Loading history…" }));
+  return {
+    node: el("div", {}, tabs, body),
+    update() {
+      const long = historyHours === 0 || historyHours > 24;
+      if (!long || Date.now() - loadedAt >= LONG_RANGE_RELOAD_MS) load(historyHours);
+    },
+  };
 }
 
 const POWER_COLOR = "#b7950b";
@@ -616,10 +655,7 @@ const SHIFT_UP_COLOR = "#e74c3c";
 const SHIFT_DOWN_COLOR = "#3498db";
 
 function historyChart(rows) {
-  const pts = rows
-    .map((r) => ({ ...r, t: Date.parse(r.timestamp) }))
-    .filter((r) => !Number.isNaN(r.t))
-    .sort((a, b) => a.t - b.t);
+  const pts = rows.sort((a, b) => a.t - b.t);
   if (!pts.length) {
     return el("p", { class: "muted", text: `No history yet. A data point is recorded on every update (every ${pollMinutes} min).` });
   }
@@ -683,12 +719,14 @@ function historyChart(rows) {
 
   const valuesOf = (right) => pts.flatMap((p) => series.filter((s) => !!s.right === right).map((s) => p[s.key]))
     .filter((v) => typeof v === "number");
+  const minOf = (list) => list.reduce((a, b) => Math.min(a, b), Infinity); // no spread: too many values
+  const maxOf = (list) => list.reduce((a, b) => Math.max(a, b), -Infinity);
   const values = valuesOf(false);
-  const yMin = values.length ? Math.floor(Math.min(...values) - 1) : 0;
-  const yMax = values.length ? Math.ceil(Math.max(...values) + 1) : 1;
+  const yMin = values.length ? Math.floor(minOf(values) - 1) : 0;
+  const yMax = values.length ? Math.ceil(maxOf(values) + 1) : 1;
   // right scale: smallest step that fits in at most 6 intervals, at least 2
   const rValues = valuesOf(true);
-  const rLo = rValues.length ? Math.min(...rValues) : 0, rHi = rValues.length ? Math.max(...rValues) : 1;
+  const rLo = rValues.length ? minOf(rValues) : 0, rHi = rValues.length ? maxOf(rValues) : 1;
   const rStep = [0.1, 0.2, 0.5, 1, 2, 5, 10].find((s) => Math.ceil(rHi / s - 1e-9) - Math.floor(rLo / s + 1e-9) <= 6) ?? 10;
   let rMin = Math.floor(rLo / rStep + 1e-9) * rStep, rMax = Math.ceil(rHi / rStep - 1e-9) * rStep;
   if (rMax - rMin < rStep / 2) [rMin, rMax] = [rMin - rStep, rMax + rStep];
@@ -732,12 +770,10 @@ function historyChart(rows) {
   // temperature lines (connect all points; missing values are skipped)
   for (const s of series) {
     const sy = yOf(s);
-    let d = "";
-    for (const p of pts) {
-      const v = p[s.key];
-      if (typeof v !== "number") continue;
-      d += `${d ? "L" : "M"}${x(p.t).toFixed(1)},${sy(v).toFixed(1)} `;
-    }
+    // points in the middle of a level stretch do not change the line
+    const line = pts.filter((p) => typeof p[s.key] === "number")
+      .filter((p, i, all) => p[s.key] !== all[i - 1]?.[s.key] || p[s.key] !== all[i + 1]?.[s.key]);
+    const d = line.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${sy(p[s.key]).toFixed(1)}`).join(" ");
     if (d) root.append(svg("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, ...(s.dash ? { "stroke-dasharray": s.dash } : {}) }));
     if (pts.length <= 150 && !s.dash) {
       for (const p of pts) {
@@ -748,18 +784,19 @@ function historyChart(rows) {
 
   // average power (kW) panel
   if (hasEnergy) {
-    const pMax = Math.max(1, Math.ceil(Math.max(0, ...power.map((s) => s.kw), ...powerOut.map((s) => s.kw))));
+    const pMax = Math.max(1, Math.ceil(Math.max(0, maxOf(power.map((s) => s.kw)), maxOf(powerOut.map((s) => s.kw)))));
     const py = (v) => powerTop + (1 - v / pMax) * powerH;
     root.append(svg("rect", { x: L, y: powerTop, width: W - L - R, height: powerH, fill: "#f6f8fa" }));
     for (const v of [0, pMax / 2, pMax]) {
       root.append(svg("line", { x1: L, x2: W - R, y1: py(v), y2: py(v), stroke: "#dde3ea" }));
       root.append(svg("text", { x: L - 6, y: py(v) + 4, "text-anchor": "end", class: "axis", text: `${v} kW` }));
     }
-    for (const s of power) {
-      const x1 = x(s.from);
-      const top = py(Math.max(0, s.kw));
-      root.append(svg("rect", { x: x1, y: top, width: Math.max(1, x(s.to) - x1), height: powerTop + powerH - top, fill: POWER_COLOR, opacity: 0.8 }));
-    }
+    // one path for all bars, one element per row would be slow
+    const bars = power.map((s) => {
+      const x1 = x(s.from), top = py(Math.max(0, s.kw));
+      return `M${x1.toFixed(1)},${powerTop + powerH}V${top.toFixed(1)}h${Math.max(1, x(s.to) - x1).toFixed(1)}V${powerTop + powerH}Z`;
+    }).join("");
+    if (bars) root.append(svg("path", { d: bars, fill: POWER_COLOR, opacity: 0.8 }));
     let dOut = "";
     for (const s of powerOut) dOut += `M${x(s.from).toFixed(1)},${py(s.kw).toFixed(1)} H${x(s.to).toFixed(1)} `;
     if (dOut) root.append(svg("path", { d: dOut, fill: "none", stroke: HEAT_OUT_COLOR, "stroke-width": 2 }));
@@ -773,15 +810,16 @@ function historyChart(rows) {
     const top = bandsTop + bi * (bandH + bandGap);
     root.append(svg("text", { x: L - 6, y: top + bandH - 3, "text-anchor": "end", class: "axis", text: b.label }));
     root.append(svg("rect", { x: L, y: top, width: W - L - R, height: bandH, fill: "#eef1f5" }));
-    pts.forEach((p, i) => {
-      const color = b.colorOf ? b.colorOf(p[b.key]) : b.colors[String(p[b.key]).toUpperCase()];
-      if (!color) return;
-      const next = pts[i + 1];
-      const end = next ? next.t : p.t + pollMinutes * 60_000;
-      const x1 = x(p.t);
+    const colorOf = (p) => (b.colorOf ? b.colorOf(p[b.key]) : b.colors[String(p[b.key]).toUpperCase()]);
+    for (let i = 0; i < pts.length;) { // one bar per stretch of the same colour
+      const from = i, color = colorOf(pts[i]);
+      while (++i < pts.length && colorOf(pts[i]) === color);
+      if (!color) continue;
+      const end = i < pts.length ? pts[i].t : pts[i - 1].t + pollMinutes * 60_000;
+      const x1 = x(pts[from].t);
       const w = Math.max(1, Math.min(x(end), W - R) - x1);
       root.append(svg("rect", { x: x1, y: top, width: w, height: bandH, fill: color }));
-    });
+    }
   });
 
   // hover cursor + readout
