@@ -348,6 +348,7 @@ function buildQuietAutoView(deviceId) {
     advanced: el("input", { type: "checkbox" }),
     release_k: numberInput("0", "10", "0.5"),
     defrost: el("input", { type: "checkbox" }),
+    soft_start: el("input", { type: "checkbox" }),
   };
   const check = (input, text) => el("label", { class: "check" }, input, el("span", { text }));
   const field = (text, input) => el("label", {}, el("span", { text }), input);
@@ -358,6 +359,7 @@ function buildQuietAutoView(deviceId) {
     check(f.advanced, "Advanced: 3 after each compressor stop"),
     field("Back to 0 at water ≥ target − K", f.release_k),
     check(f.defrost, "Quiet 0 after a defrost (until the outdoor \u201cback on\u201d temperature)"),
+    check(f.soft_start, "Gentle start in the cold: 3 until a run has lasted 60 min (from \u22123 °C, not for 12 h after a defrost)"),
     allowControl ? save : null);
   const details = el("details", {}, el("summary", { text: "Auto settings" }), form);
   const node = el("div", { class: "control" }, status, details);
@@ -370,7 +372,7 @@ function buildQuietAutoView(deviceId) {
 
   function setValues(s) {
     settings = s;
-    for (const k of ["enabled", "advanced", "defrost"]) f[k].checked = s[k];
+    for (const k of ["enabled", "advanced", "defrost", "soft_start"]) f[k].checked = s[k];
     f.release_k.value = String(s.release_k);
     dirty = false;
   }
@@ -392,6 +394,7 @@ function buildQuietAutoView(deviceId) {
       advanced: f.advanced.checked,
       release_k: Number(f.release_k.value),
       defrost: f.defrost.checked,
+      soft_start: f.soft_start.checked,
     };
     if (body.enabled && !settings?.enabled &&
         !confirm("Enable quiet mode auto? The dashboard will change the quiet mode on its own.")) return;
@@ -847,7 +850,7 @@ function buildOutdoorView(deviceId) {
   const status = el("p", { class: "muted" });
   const details = section("Outdoor thresholds (quiet auto + tuning)", el("div", {},
     el("div", { class: "tuning-form" },
-      field("Cold at or below °C", f.cold_threshold, "quiet auto: 0; tuning: off at the next +1 step"),
+      field("Cold at or below °C", f.cold_threshold, "quiet auto: 0 (except a gentle start); tuning: off at the next +1 step"),
       field("Back on at or above °C", f.cold_release, "ends the cold lock of both and the quiet 0 after a defrost"),
       field("Full shift range from °C", f.full_range_from, "tuning: max. shift up / shift down as set"),
       field("Shift \u00b12 from °C", f.range_2_from, "tuning: at most \u00b12; below \u00b11")),
@@ -1017,8 +1020,10 @@ function buildTuningView(deviceId) {
       "warmer than the indoor target, the shift goes back to normal so it restarts on its own (no shift down again " +
       "until it has run). " +
       "When a +1 step is due with the outdoor temperature at or below the cold threshold (Outdoor thresholds), " +
-      "tuning goes off instead: the shift goes back to normal and stays there (no up or down steps) until the " +
-      "outdoor temperature is back at or above the release temperature. The outdoor thresholds also limit the range: " +
+      "tuning goes off instead: the shift goes back to normal and stays there (no up steps) until the " +
+      "outdoor temperature is back at or above the release temperature; only while the compressor is off and the " +
+      "room is warmer than the indoor target it goes 1 down, until the next start or the maximum pause (not with " +
+      "shift down 0). The outdoor thresholds also limit the range: " +
       "max. shift up / shift down as set only at or above the full range temperature, at most \u00b12 at or above the \u00b12 " +
       "temperature, else \u00b11 (outdoor temperature when a step or shift down is due; a shift already beyond the range is kept). A shift changed elsewhere pauses tuning; so does a shift the unit has not taken over 20 min after it was sent again (resent once after 10 min). Night-time shutoff turns the whole unit (including " +
       "hot water) off for the night hours when the forecast mean of the following day is above the threshold and " +

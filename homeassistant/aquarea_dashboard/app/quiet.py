@@ -7,6 +7,11 @@ Advanced (not cold): quiet 3 after each compressor stop, back to 0
 once the compressor runs and the water reaches target - release_k.
 Defrost: after a defrost quiet stays 0 until the outdoor temperature reaches
 cold_release.
+Gentle start (soft_start): during the cold or defrost lock quiet is 3 while the
+compressor is off and for the first SOFT_START_RUN of a run (quiet 0 draws about
+twice the power at a start), then 0. Decided while the compressor is off: from
+SOFT_START_MIN_OUTDOOR on, dropped again below SOFT_START_DROP_OUTDOOR. Not during
+a defrost and for SOFT_START_DEFROST_PAUSE after it (quiet 3 may ice up faster).
 A level changed elsewhere (Panasonic app, unit, manual control) pauses the
 automatic mode.
 """
@@ -22,8 +27,13 @@ DEFAULT_QUIET: dict[str, Any] = {
     "advanced": False,
     "release_k": 2,
     "defrost": True,
+    "soft_start": True,
 }
 QUIET_LEVELS = (0, 1, 2, 3)
+SOFT_START_MIN_OUTDOOR = -3.0  # °C
+SOFT_START_DROP_OUTDOOR = -4.0  # °C
+SOFT_START_RUN = dt.timedelta(minutes=60)
+SOFT_START_DEFROST_PAUSE = dt.timedelta(hours=12)
 CONFIRM_TIMEOUT = dt.timedelta(minutes=20)
 MAX_COMMANDS_PER_HOUR = 10
 MAX_COMMANDS_PER_DAY = 24  # the unit likely stores settings in EEPROM
@@ -49,7 +59,7 @@ def validate_quiet(body: Any) -> dict[str, Any]:
     unknown, missing = set(body) - set(DEFAULT_QUIET), set(DEFAULT_QUIET) - set(body)
     if unknown or missing:
         raise ValueError(f"settings: unknown {sorted(unknown)}, missing {sorted(missing)}.")
-    for key in ("enabled", "advanced", "defrost"):
+    for key in ("enabled", "advanced", "defrost", "soft_start"):
         if not isinstance(body[key], bool):
             raise ValueError(f"{key} must be true or false.")
     return {
@@ -57,6 +67,7 @@ def validate_quiet(body: Any) -> dict[str, Any]:
         "advanced": body["advanced"],
         "release_k": _float(body["release_k"], "release_k", 0, 10),
         "defrost": body["defrost"],
+        "soft_start": body["soft_start"],
     }
 
 
@@ -98,6 +109,8 @@ def decide(
     prev_comp = st.get("compressor")
     if obs.compressor is not None:
         st["compressor"] = obs.compressor
+    if obs.defrost or (st.get("defrost_lock") and not st.get("last_defrost")):
+        st["last_defrost"] = _iso(now)
     if not s["enabled"]:
         live["note"] = "off"
         return None
@@ -164,7 +177,26 @@ def decide(
     elif not st.get("cold_lock") and out is not None and out <= thr:
         st["cold_lock"] = _iso(now)
         log("quiet", f"Cold: outdoor {_n(out)} °C ≤ {_n(thr)} °C, quiet mode 0 until outdoor ≥ {_n(rel)} °C")
-    if st.get("defrost_lock"):
+    # Gentle start: decided while the compressor is off, ends after SOFT_START_RUN
+    if obs.compressor == "OFF" and out is not None:
+        if out >= SOFT_START_MIN_OUTDOOR:
+            st["soft_start"] = True
+        elif out < SOFT_START_DROP_OUTDOOR:
+            st.pop("soft_start", None)
+    elif obs.compressor == "ON" and (obs.compressor_since is None or now - obs.compressor_since >= SOFT_START_RUN):
+        st.pop("soft_start", None)
+    last_defrost = _parse(st.get("last_defrost"))
+    soft = bool(
+        s["soft_start"]
+        and st.get("soft_start")
+        and (st.get("defrost_lock") or st.get("cold_lock"))
+        and not obs.defrost
+        and (last_defrost is None or now - last_defrost >= SOFT_START_DEFROST_PAUSE)
+    )
+    if soft:
+        run = int(SOFT_START_RUN.total_seconds() // 60)
+        want, why = 3, f"gentle start in the cold (outdoor {_n(out)} °C), 0 after {run} min of running"
+    elif st.get("defrost_lock"):
         want, why = 0, f"after defrost, until outdoor ≥ {_n(rel)} °C"
     elif st.get("cold_lock"):
         want, why = 0, f"cold (outdoor {_n(out)} °C), until outdoor ≥ {_n(rel)} °C"
@@ -186,10 +218,11 @@ def decide(
         return None
     recent = sent_within(st, now, dt.timedelta(hours=1))
     daily = sent_within(st, now, dt.timedelta(days=1))
-    if len(recent) >= MAX_COMMANDS_PER_HOUR:
+    keep = 1 if soft else 0  # a gentle start needs a second command to go back to 0
+    if len(recent) >= MAX_COMMANDS_PER_HOUR - keep:
         live["note"] += f" · command limit reached ({MAX_COMMANDS_PER_HOUR}/h)"
         return None
-    if len(daily) >= MAX_COMMANDS_PER_DAY:
+    if len(daily) >= MAX_COMMANDS_PER_DAY - keep:
         nxt = _parse(daily[0]) + dt.timedelta(days=1)
         live["note"] += f" · command limit reached ({MAX_COMMANDS_PER_DAY}/24 h, next at {nxt:%H:%M})"
         return None

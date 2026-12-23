@@ -20,8 +20,8 @@ operation when it does not cost efficiency.
 
 | Branch | Version line | Data source | Status |
 | --- | --- | --- | --- |
-| `main` | 0.1.x (latest 0.1.73) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
-| `heishamon` | 0.2.x (latest 0.2.11) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
+| `main` | 0.1.x (latest 0.1.74) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
+| `heishamon` | 0.2.x (latest 0.2.12) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
 
 - `heishamon` branched from `16d0b43` (daily command limits) and replaced the
   cloud layer: `heishamon.py`, `thermo.py`, `energy.py` are new;
@@ -72,7 +72,11 @@ operation when it does not cost efficiency.
   (`daily_stats`: starts/hours of runs **started** that day), power segments.
 - `cooling.py` – learned room cooling model (see below).
 - `forecast.py` – Open-Meteo hourly forecast (no key), location rounded to 0.01°.
-- `history.py` – CSV history (`read_rows` needs a `Path`; it parses types).
+- `history.py` – CSV history (`read_rows` needs a `Path`; it parses types). **Never
+  lose history** (owner's requirement): unknown columns are kept, a rewrite for new
+  columns first keeps the old file as `history.csv.bak-<time>` and is verified; if it
+  fails, rows are appended with the old columns. Versions before 0.1.74/0.2.12 drop
+  columns they do not know.
 - `ha_sensors.py` – HA temperature sensors via REST (`SUPERVISOR_TOKEN` in the
   app; locally `HA_URL` + `HA_TOKEN` from the environment — never via CLI/chat).
 - `heishamon.py`, `thermo.py`, `energy.py` – `heishamon` branch only.
@@ -151,7 +155,9 @@ Switching from the local app to the repository app means a new slug: new
 
 Goal: longer runs, fewer starts. Modes from `Tuner._mode`:
 
-- **off** – cold lock (see outdoor thresholds): normal shift, no up/down.
+- **off** – cold lock (see outdoor thresholds): normal shift, no up steps; one step
+  down while the compressor is off and the room is warmer than the target (0.1.74/0.2.12),
+  kept until the next start or the max. pause (no flapping, no run is cut short).
 - **down** – early off, night hours of a night without shutoff because the
   forecast thresholds are not met (`_night_down`, `night_off` on; 0.1.70/0.2.9,
   before: shutoff nights), or room warmer than the indoor target.
@@ -237,6 +243,12 @@ dynamic start, extend). Earlier approaches (indoor trend, temperature bins)
 were replaced because they were less accurate.
 
 ### Quiet mode auto
+
+Gentle start (`soft_start`, 0.1.74/0.2.12): where the cold or defrost lock asks for
+quiet 0, quiet 3 while the compressor is off and for the first 60 min of a run (history:
+0.9 kW in the first 30 min with the cold lock, 0.44 kW without). Only from −3 °C (dropped below
+−4 °C), not for 12 h after a defrost (owner's choice; quiet 3 may ice up faster). The
+effect is unproven: check start power and defrosts with the `quiet_mode` history column.
 
 Cold → quiet 0 (cold lock), otherwise quiet 3. Advanced: quiet 3 after each
 stop, 0 once running and water ≥ target − `release_k`. After a defrost quiet 0

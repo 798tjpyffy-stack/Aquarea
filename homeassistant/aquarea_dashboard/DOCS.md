@@ -75,8 +75,10 @@ section changes the curve shift automatically to lengthen compressor runs:
 - **Cold** (see *Outdoor thresholds*): the outdoor temperature only matters
   when a +1 step is due. At or below the cold threshold no step is made;
   tuning goes off instead, the shift returns to normal and stays there (no up
-  or down steps) until the outdoor temperature is back at or above the release
-  temperature.
+  steps) until the outdoor temperature is back at or above the release
+  temperature. Only while the compressor is off and the room is warmer than the
+  indoor target, the shift goes down by 1 and stays there until the next start
+  or the max. compressor pause (not with *shift down* 0). No run is cut short.
 - **Shift range** (see *Outdoor thresholds*): *max. shift up* and *shift down*
   apply in full only at or above the *full shift range* temperature (default
   8 °C); at or above the *±2* temperature (default 5 °C) at most ±2, below it ±1. The
@@ -233,6 +235,15 @@ temperature reported by the unit (checked on every update):
   to 0 once the compressor runs and the water reaches target − K (default 2 K).
 - **Quiet 0 after a defrost**: after a defrost, quiet stays 0 until the outdoor
   temperature reaches the *back on* temperature (see *Outdoor thresholds*).
+- **Gentle start in the cold** (on by default): where the cold or defrost rule
+  asks for quiet 0, quiet is 3 while the compressor is off and until a run has
+  lasted 60 min, because a start with quiet 0 draws about twice the power. Only
+  if it was at least −3 °C during the pause (given up below −4 °C), and not
+  during a defrost or for 12 h after it, as quiet 3 may ice up faster.
+
+The quiet level is stored in the history (column `quiet_mode`). When a new
+version or sensor adds a column, the previous `history.csv` is kept next to it as
+`history.csv.bak-<date-time>`; old backups can be deleted.
 
 A quiet level changed elsewhere (Panasonic app, unit, the Set button) pauses the
 automatic mode. At most 10 commands per hour.
