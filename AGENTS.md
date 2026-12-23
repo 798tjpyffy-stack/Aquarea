@@ -20,8 +20,8 @@ operation when it does not cost efficiency.
 
 | Branch | Version line | Data source | Status |
 | --- | --- | --- | --- |
-| `main` | 0.1.x (latest 0.1.75) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
-| `heishamon` | 0.2.x (latest 0.2.13) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
+| `main` | 0.1.x (latest 0.1.76) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
+| `heishamon` | 0.2.x (latest 0.2.14) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
 
 - `heishamon` branched from `16d0b43` (daily command limits) and replaced the
   cloud layer: `heishamon.py`, `thermo.py`, `energy.py` are new;
@@ -81,6 +81,10 @@ operation when it does not cost efficiency.
   app; locally `HA_URL` + `HA_TOKEN` from the environment — never via CLI/chat).
 - `heishamon.py`, `thermo.py`, `energy.py` – `heishamon` branch only.
 - `aquarea_report.py`, `token_store.py` – `main` branch only (cloud).
+- `/api/history` (0.1.76/0.2.14) sends columns, not one object per row, built in a thread;
+  the chart draws one element per stretch, not per row (~1400 rows/day: per-row SVG
+  elements and `Math.max(...rows)` made long ranges slow or fail). `read_rows(since)` seeks
+  by timestamp, so rows must stay chronological with `timestamp` as the first column.
 - `static/app.js` – whole UI; `explain(key, text, title)` = collapsible help
   texts (keep them in sync with behaviour and `DOCS.md`).
 

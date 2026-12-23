@@ -10,6 +10,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 import secrets
@@ -614,6 +615,39 @@ async def api_report_latest(request: web.Request) -> web.Response:
     return web.json_response({"report": session.last_report})
 
 
+def _history_json(path: Path, since: dt.datetime | None, device_id: str | None) -> str:
+    """History rows with the compressor state, by column (much smaller than one object per
+    row): "t" = times in ms, "columns" = values per key, "names" = texts of the columns that
+    hold an index into them."""
+    # extra context before the range so the compressor estimate has settled
+    rows = read_rows(path, since - compressor.CONTEXT if since else None, device_id)
+    by_device: dict[Any, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_device.setdefault(row.get("device_id"), []).append(row)
+    rows = [r for group in by_device.values() for r in compressor.estimate(group)]
+    times = [dt.datetime.fromisoformat(r["timestamp"]) for r in rows]
+    if since:
+        keep = [i for i, t in enumerate(times) if t >= since]
+        rows, times = [rows[i] for i in keep], [times[i] for i in keep]
+    columns: dict[str, list[Any]] = {}
+    names: dict[str, list[str]] = {}
+    for key in rows[0] if rows else ():
+        if key == "timestamp" or not isinstance(key, str):
+            continue
+        values = [r.get(key) for r in rows]
+        if any(isinstance(v, str) for v in values):
+            index: dict[str, int] = {}
+            values = [index.setdefault(v, len(index)) if v else None for v in values]
+            names[key] = list(index)
+        else:
+            values = [int(v) if isinstance(v, float) and v.is_integer() else v for v in values]
+        columns[key] = values
+    return json.dumps(
+        {"t": [round(t.timestamp() * 1000) for t in times], "columns": columns, "names": names},
+        separators=(",", ":"),
+    )
+
+
 async def api_history(request: web.Request) -> web.Response:
     if _get_session(request) is None:
         return web.json_response({"error": "Not logged in."}, status=401)
@@ -625,15 +659,9 @@ async def api_history(request: web.Request) -> web.Response:
         return web.json_response({"error": "hours out of range"}, status=400)
     since = dt.datetime.now().astimezone() - dt.timedelta(hours=hours) if hours else None
     device_id = request.query.get("device_id") or None
-    # extra context before the range so the compressor estimate has settled
-    rows = read_rows(request.app[HISTORY_FILE], since - compressor.CONTEXT if since else None, device_id)
-    by_device: dict[Any, list[dict[str, Any]]] = {}
-    for row in rows:
-        by_device.setdefault(row.get("device_id"), []).append(row)
-    rows = [r for group in by_device.values() for r in compressor.estimate(group)]
-    if since:
-        rows = [r for r in rows if dt.datetime.fromisoformat(r["timestamp"]) >= since]
-    return web.json_response({"rows": rows})
+    # in a thread: a long range takes a while and must not hold up polling and control
+    text = await asyncio.to_thread(_history_json, request.app[HISTORY_FILE], since, device_id)
+    return web.json_response(text=text)
 
 
 def _strict_int(value: object) -> int | None:

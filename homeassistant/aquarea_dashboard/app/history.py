@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import datetime as dt
+import io
 import logging
 import os
 import shutil
@@ -235,14 +236,42 @@ def count_rising_edges(rows: list[dict[str, Any]], key: str, on: str = "ON") -> 
     return count
 
 
+def _offset_near(path: Path, first: int, since: dt.datetime) -> int:
+    """Byte offset of a row before since (rows are chronological; a day of margin for
+    clock changes), so that recent rows are read without parsing the whole file."""
+    since -= dt.timedelta(days=1)
+    with path.open("rb") as fh:
+        lo, hi = first, os.fstat(fh.fileno()).st_size
+        while hi - lo > 65536:
+            mid = (lo + hi) // 2
+            fh.seek(mid)
+            fh.readline()  # rest of a row
+            ts = None
+            while ts is None and (line := fh.readline()):
+                with contextlib.suppress(ValueError):
+                    ts = dt.datetime.fromisoformat(line.split(b",", 1)[0].decode("utf-8", "replace"))
+            if ts is not None and ts < since:
+                lo = mid
+            else:
+                hi = mid
+        if lo == first:
+            return first
+        fh.seek(lo)
+        fh.readline()
+        return fh.tell()
+
+
 def read_rows(
     path: Path, since: dt.datetime | None = None, device_id: str | None = None
 ) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     result = []
-    with path.open(newline="", encoding="utf-8") as fh:
-        for row in csv.DictReader(fh):
+    with path.open("rb") as raw:
+        fields = next(csv.reader([raw.readline().decode("utf-8")]), [])
+        if since and fields[:1] == ["timestamp"]:
+            raw.seek(_offset_near(path, raw.tell(), since))
+        for row in csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline=""), fieldnames=fields):
             try:
                 ts = dt.datetime.fromisoformat(row["timestamp"])
             except (KeyError, ValueError):
