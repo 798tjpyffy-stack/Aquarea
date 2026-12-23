@@ -359,7 +359,7 @@ function buildQuietAutoView(deviceId) {
     check(f.advanced, "Advanced: 3 after each compressor stop"),
     field("Back to 0 at water ≥ target − K", f.release_k),
     check(f.defrost, "Quiet 0 after a defrost (until the outdoor \u201cback on\u201d temperature)"),
-    check(f.soft_start, "Gentle start in the cold: 3 until a run has lasted 60 min (from \u22123 °C, not for 12 h after a defrost)"),
+    check(f.soft_start, "Gentle start in the cold: 3 until a run has lasted 60 min (from \u22123 °C, not with an icing risk)"),
     allowControl ? save : null);
   const details = el("details", {}, el("summary", { text: "Auto settings" }), form);
   const node = el("div", { class: "control" }, status, details);

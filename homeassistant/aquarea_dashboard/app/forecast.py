@@ -1,4 +1,5 @@
-"""Hourly temperature forecast from Open-Meteo (no API key) for the night-time shutoff.
+"""Hourly temperature and humidity forecast from Open-Meteo (no API key) for the night-time
+shutoff and the gentle start (icing risk).
 
 The location comes from --location or from the Home Assistant configuration and
 is rounded to 0.01° (about 1 km) before it is sent to Open-Meteo.
@@ -47,6 +48,7 @@ class Forecast:
     def __init__(self, location: tuple[float, float] | None = None):
         self.location = location
         self.hourly: list[tuple[dt.datetime, float]] = []
+        self.humidity: list[tuple[dt.datetime, float]] = []  # %, empty if not delivered
         self.fetched_at: dt.datetime | None = None
         self.attempt_at: dt.datetime | None = None
         self.error: str | None = None
@@ -79,7 +81,7 @@ class Forecast:
             params = {
                 "latitude": self.location[0],
                 "longitude": self.location[1],
-                "hourly": "temperature_2m",
+                "hourly": "temperature_2m,relative_humidity_2m",
                 "temperature_unit": "celsius",
                 "timeformat": "unixtime",
                 "past_days": 1,
@@ -100,10 +102,25 @@ class Forecast:
                     points.append((dt.datetime.fromtimestamp(t, dt.timezone.utc), v))
             if not points:
                 raise ValueError("forecast contains no temperatures")
+            rh = hourly.get("relative_humidity_2m")
+            self.humidity = [
+                (dt.datetime.fromtimestamp(t, dt.timezone.utc), v)
+                for t, v in zip(map(_number, times), map(_number, rh if isinstance(rh, list) else []))
+                if t is not None and v is not None and 0 <= v <= 100
+            ]
             self.hourly, self.fetched_at, self.error = points, now, None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as ex:
             self.error = f"forecast unavailable ({type(ex).__name__})"
             _LOGGER.warning("Weather forecast unavailable: %s", ex)
+
+    def humidity_at(self, now: dt.datetime) -> int | None:
+        """Outdoor humidity in % (interpolated), None without a current forecast."""
+        if self.fetched_at is None or now - self.fetched_at > MAX_AGE:
+            return None
+        for (t0, v0), (t1, v1) in zip(self.humidity, self.humidity[1:]):
+            if t0 <= now <= t1 and t1 - t0 <= dt.timedelta(hours=1):
+                return round(v0 + (v1 - v0) * ((now - t0) / (t1 - t0)))
+        return None
 
     def summary(self, window: tuple[dt.datetime, dt.datetime] | None) -> dict[str, Any]:
         """Mean temperature of the day the night ends on and the lowest temperature of the night."""

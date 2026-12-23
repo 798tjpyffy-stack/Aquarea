@@ -10,8 +10,11 @@ cold_release.
 Gentle start (soft_start): during the cold or defrost lock quiet is 3 while the
 compressor is off and for the first SOFT_START_RUN of a run (quiet 0 draws about
 twice the power at a start), then 0. Decided while the compressor is off: from
-SOFT_START_MIN_OUTDOOR on, dropped again below SOFT_START_DROP_OUTDOOR. Not during
-a defrost and for SOFT_START_DEFROST_PAUSE after it (quiet 3 may ice up faster).
+SOFT_START_MIN_OUTDOOR on, dropped again below SOFT_START_DROP_OUTDOOR. Not with an
+icing risk (quiet 3 may ice up faster): forecast humidity from ICING_HUMIDITY on and
+outdoor below ICING_OUTDOOR (until below ICING_HUMIDITY_CLEAR or from
+ICING_OUTDOOR_CLEAR on), or a defrost less than DEFROST_PAUSE ago
+(DEFROST_PAUSE_NO_FORECAST without a current forecast). A defrost ends it.
 A level changed elsewhere (Panasonic app, unit, manual control) pauses the
 automatic mode.
 """
@@ -33,7 +36,11 @@ QUIET_LEVELS = (0, 1, 2, 3)
 SOFT_START_MIN_OUTDOOR = -3.0  # °C
 SOFT_START_DROP_OUTDOOR = -4.0  # °C
 SOFT_START_RUN = dt.timedelta(minutes=60)
-SOFT_START_DEFROST_PAUSE = dt.timedelta(hours=12)
+# icing risk; limits from 76 defrosts, Oct-Dec 2026 (92 % of the hours before a defrost at -3..4 °C)
+ICING_HUMIDITY, ICING_HUMIDITY_CLEAR = 88, 85  # %
+ICING_OUTDOOR, ICING_OUTDOOR_CLEAR = 1.5, 2.5  # °C
+DEFROST_PAUSE = dt.timedelta(hours=3)
+DEFROST_PAUSE_NO_FORECAST = dt.timedelta(hours=12)
 CONFIRM_TIMEOUT = dt.timedelta(minutes=20)
 MAX_COMMANDS_PER_HOUR = 10
 MAX_COMMANDS_PER_DAY = 24  # the unit likely stores settings in EEPROM
@@ -98,6 +105,36 @@ def _pause(s: dict[str, Any], st: dict[str, Any], reason: str, log: Log) -> None
     s["enabled"] = False
     st.update(paused=reason, commanded=None, confirmed=False)
     log("quiet", f"Quiet auto paused: {reason}")
+
+
+def _gentle_start(st: dict[str, Any], obs: Any) -> str | None:
+    """Update st["soft_start"]: decided while the compressor is off, kept for the first
+    SOFT_START_RUN of the run. Returns why there is none (compressor off), else None."""
+    now, out, rh = obs.now, obs.outdoor, obs.humidity
+    if obs.defrost:
+        st.pop("soft_start", None)
+        return None
+    if obs.compressor == "ON" and (obs.compressor_since is None or now - obs.compressor_since >= SOFT_START_RUN):
+        st.pop("soft_start", None)
+    if obs.compressor != "OFF" or out is None:
+        return None
+    if rh is None or rh < ICING_HUMIDITY_CLEAR or out >= ICING_OUTDOOR_CLEAR:
+        st.pop("icing", None)
+    elif rh >= ICING_HUMIDITY and out < ICING_OUTDOOR:
+        st["icing"] = True
+    last, pause = _parse(st.get("last_defrost")), DEFROST_PAUSE if rh is not None else DEFROST_PAUSE_NO_FORECAST
+    why = None
+    if out < SOFT_START_DROP_OUTDOOR or (out < SOFT_START_MIN_OUTDOOR and not st.get("soft_start")):
+        why = f"outdoor below {_n(SOFT_START_MIN_OUTDOOR)} °C"
+    elif st.get("icing"):
+        why = f"icing risk (humidity {rh} %)"
+    elif last is not None and now - last < pause:
+        why = f"defrost less than {int(pause.total_seconds() // 3600)} h ago"
+    if why:
+        st.pop("soft_start", None)
+    else:
+        st["soft_start"] = True
+    return why
 
 
 def decide(
@@ -177,25 +214,12 @@ def decide(
     elif not st.get("cold_lock") and out is not None and out <= thr:
         st["cold_lock"] = _iso(now)
         log("quiet", f"Cold: outdoor {_n(out)} °C ≤ {_n(thr)} °C, quiet mode 0 until outdoor ≥ {_n(rel)} °C")
-    # Gentle start: decided while the compressor is off, ends after SOFT_START_RUN
-    if obs.compressor == "OFF" and out is not None:
-        if out >= SOFT_START_MIN_OUTDOOR:
-            st["soft_start"] = True
-        elif out < SOFT_START_DROP_OUTDOOR:
-            st.pop("soft_start", None)
-    elif obs.compressor == "ON" and (obs.compressor_since is None or now - obs.compressor_since >= SOFT_START_RUN):
-        st.pop("soft_start", None)
-    last_defrost = _parse(st.get("last_defrost"))
-    soft = bool(
-        s["soft_start"]
-        and st.get("soft_start")
-        and (st.get("defrost_lock") or st.get("cold_lock"))
-        and not obs.defrost
-        and (last_defrost is None or now - last_defrost >= SOFT_START_DEFROST_PAUSE)
-    )
+    no_soft = _gentle_start(st, obs)
+    soft = bool(s["soft_start"] and st.get("soft_start") and (st.get("defrost_lock") or st.get("cold_lock")))
     if soft:
         run = int(SOFT_START_RUN.total_seconds() // 60)
-        want, why = 3, f"gentle start in the cold (outdoor {_n(out)} °C), 0 after {run} min of running"
+        humidity = f", humidity {obs.humidity} %" if obs.humidity is not None else ""
+        want, why = 3, f"gentle start in the cold (outdoor {_n(out)} °C{humidity}), 0 after {run} min of running"
     elif st.get("defrost_lock"):
         want, why = 0, f"after defrost, until outdoor ≥ {_n(rel)} °C"
     elif st.get("cold_lock"):
@@ -206,6 +230,8 @@ def decide(
         want, why = adv, f"outdoor {_n(out)} °C > {_n(thr)} °C, {adv_why}"
     else:
         want, why = 3, f"outdoor {_n(out)} °C > {_n(thr)} °C"
+    if want == 0 and s["soft_start"] and no_soft and (st.get("defrost_lock") or st.get("cold_lock")):
+        why += f" · no gentle start: {no_soft}"
     live["note"] = why if want is None else f"level {want}: {why}"
     live["want"] = want
     if want is None or want == obs.quiet:

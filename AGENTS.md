@@ -20,8 +20,8 @@ operation when it does not cost efficiency.
 
 | Branch | Version line | Data source | Status |
 | --- | --- | --- | --- |
-| `main` | 0.1.x (latest 0.1.74) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
-| `heishamon` | 0.2.x (latest 0.2.12) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
+| `main` | 0.1.x (latest 0.1.75) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
+| `heishamon` | 0.2.x (latest 0.2.13) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
 
 - `heishamon` branched from `16d0b43` (daily command limits) and replaced the
   cloud layer: `heishamon.py`, `thermo.py`, `energy.py` are new;
@@ -247,7 +247,12 @@ were replaced because they were less accurate.
 Gentle start (`soft_start`, 0.1.74/0.2.12): where the cold or defrost lock asks for
 quiet 0, quiet 3 while the compressor is off and for the first 60 min of a run (history:
 0.9 kW in the first 30 min with the cold lock, 0.44 kW without). Only from −3 °C (dropped below
-−4 °C), not for 12 h after a defrost (owner's choice; quiet 3 may ice up faster). The
+−4 °C) and not with an icing risk (0.1.75/0.2.13; quiet 3 may ice up faster): forecast
+humidity ≥ 88 % below 1.5 °C (cleared < 85 % or ≥ 2.5 °C), or a defrost in the last 3 h
+(12 h without a current forecast). Decided while the compressor is off. Limits from 76
+defrosts (Oct–Dec 2026) against Open-Meteo: 92 % of the running hours before a defrost
+blocked, 12 h rule alone 63 %; chosen on the same data, so re-check with the
+`outdoor_humidity` column. The
 effect is unproven: check start power and defrosts with the `quiet_mode` history column.
 
 Cold → quiet 0 (cold lock), otherwise quiet 3. Advanced: quiet 3 after each

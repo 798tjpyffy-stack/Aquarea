@@ -396,6 +396,7 @@ class Observation:
     status_ok: bool = True  # live status available (unit_on is meaningful)
     defrost: bool = False
     quiet: int | None = None  # current quiet mode level
+    humidity: int | None = None  # outdoor humidity in % (forecast), None if not current
     # during a defrost and its settle time: no tuning / power actions until then
     hold_until: dt.datetime | None = None
     compressor_since: dt.datetime | None = None  # start of the current compressor state (estimate)
@@ -1138,7 +1139,7 @@ class Tuner:
                 k: st.get(k)
                 for k in (
                     "paused", "commanded", "confirmed", "defrost_lock", "adv_level", "cold_lock",
-                    "soft_start", "last_defrost",
+                    "soft_start", "last_defrost", "icing",
                 )
             },
             "live": self._quiet_live.get(device_id, {}),

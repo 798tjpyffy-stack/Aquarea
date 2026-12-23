@@ -211,6 +211,7 @@ async def refresh_report(
     if app[HA_CONFIG] is not None:
         report["ha_sensors"] = await fetch_sensors(app[HA_HTTP], app[HA_CONFIG])
     await app[FORECAST].refresh(app[FORECAST_HTTP], app[HA_CONFIG])
+    report["outdoor_humidity"] = app[FORECAST].humidity_at(dt.datetime.now().astimezone())
     for dev in report["devices"]:
         dev["water_target"] = water_target(dev.get("status"), app[HEAT_CURVE])
     session.last_report = report
@@ -339,6 +340,7 @@ def _observe(app: web.Application, report: dict[str, Any], dev: dict[str, Any]) 
         status_ok=bool(status),
         defrost=extra.get("defrost") == 1,
         quiet=_strict_int((status.get("quiet_mode") or {}).get("value")) if isinstance(status.get("quiet_mode"), dict) else None,
+        humidity=fc.humidity_at(now),
         hold_until=compressor.defrost_hold_until(rows, now, extra.get("defrost") == 1),
         cooling=app[COOLING].model(device_id),
         outdoor_path=outdoor_path,
