@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime as dt
+import logging
+import os
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+_LOGGER = logging.getLogger("aquarea_web.history")
 
 FIELDS = [
     "timestamp",
@@ -27,6 +33,7 @@ FIELDS = [
     "power_in_w",
     "power_out_w",
     "heat_today_kwh",
+    "quiet_mode",
 ]
 NUMERIC_FIELDS = {
     "outdoor_temperature",
@@ -40,6 +47,7 @@ NUMERIC_FIELDS = {
     "power_in_w",
     "power_out_w",
     "heat_today_kwh",
+    "quiet_mode",
 }
 # Home Assistant sensors are stored in extra columns named "ha:<entity_id>".
 HA_PREFIX = "ha:"
@@ -101,44 +109,89 @@ def extract_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "power_in_w": live.get("power_in_w"),
             "power_out_w": live.get("power_out_w"),
             "heat_today_kwh": today.get("kwh_out"),
+            "quiet_mode": (status.get("quiet_mode") or {}).get("value"),
         }
         row |= ha_values
         rows.append(row)
     return rows
 
 
-def _migrate_header(path: Path, fields: list[str]) -> None:
-    """Rewrite an existing CSV whose columns differ from fields (missing values stay empty)."""
+def _header(path: Path) -> list[str]:
     with path.open(newline="", encoding="utf-8") as fh:
-        reader = csv.DictReader(fh)
-        if reader.fieldnames == fields:
-            return
-        old_rows = list(reader)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(old_rows)
-    tmp.replace(path)
+        return next(csv.reader(fh), [])
 
 
-def _existing_ha_fields(path: Path) -> set[str]:
+def _csv_rows(path: Path) -> Iterator[dict[str, Any]]:
     with path.open(newline="", encoding="utf-8") as fh:
-        header = next(csv.reader(fh), [])
-    return {f for f in header if f.startswith(HA_PREFIX)}
+        for row in csv.DictReader(fh):
+            if None in row:
+                raise ValueError("a row has more values than the header")
+            yield row
+
+
+def _fsync(path: Path) -> None:
+    with path.open("rb+") as fh:
+        os.fsync(fh.fileno())
+
+
+def _migrate_header(path: Path, old_fields: list[str], fields: list[str]) -> None:
+    """Rewrite an existing CSV with the columns fields (missing values stay empty).
+    The old file is kept as <name>.bak-<time>; it is only replaced once every value
+    has been read back from the new one. Raises with the old file untouched."""
+    if len(set(old_fields)) != len(old_fields) or not set(old_fields) <= set(fields):
+        raise ValueError("duplicate or unknown columns")
+    backup = path.with_name(f"{path.name}.bak-{dt.datetime.now():%Y%m%d-%H%M%S}")
+    if backup.exists():
+        raise FileExistsError(f"{backup.name} exists")
+    tmp, backup_tmp = path.with_name(path.name + ".tmp"), path.with_name(path.name + ".bak.tmp")
+    try:
+        shutil.copyfile(path, backup_tmp)
+        _fsync(backup_tmp)
+        if backup_tmp.stat().st_size != path.stat().st_size:
+            raise ValueError("backup incomplete")
+        backup_tmp.rename(backup)
+        with tmp.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(_csv_rows(path))
+        _fsync(tmp)
+        for old, new in zip(_csv_rows(path), _csv_rows(tmp), strict=True):
+            if any((old[f] or "") != new[f] for f in old_fields):
+                raise ValueError("rewritten values differ")
+        tmp.replace(path)
+    except Exception:
+        for leftover in (tmp, backup_tmp, backup):
+            with contextlib.suppress(OSError):
+                leftover.unlink(missing_ok=True)
+        raise
+    _LOGGER.warning("History columns changed, previous file kept as %s", backup.name)
+
+
+# failed rewrites (path, columns), not tried again until a restart
+_migration_failed: set[tuple[Path, tuple[str, ...]]] = set()
 
 
 def append_rows(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Append rows; columns this version does not know are kept. If new columns cannot
+    be added, the rows are stored with the existing ones."""
     if not rows:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not path.exists()
-    ha_fields = {k for row in rows for k in row if k.startswith(HA_PREFIX)}
-    if not new_file:
-        ha_fields |= _existing_ha_fields(path)
-    fields = FIELDS + sorted(ha_fields)
-    if not new_file:
-        _migrate_header(path, fields)
+    existing = _header(path) if path.exists() else []
+    new_file = not existing
+    ha_fields = {k for k in [*existing, *(k for row in rows for k in row)] if k.startswith(HA_PREFIX)}
+    other = [f for f in existing if f not in FIELDS and f not in ha_fields]
+    fields = FIELDS + other + sorted(ha_fields)
+    if not new_file and fields != existing:
+        key = (path, tuple(fields))
+        if key not in _migration_failed:
+            try:
+                _migrate_header(path, existing, fields)
+            except (OSError, ValueError, csv.Error) as ex:
+                _migration_failed.add(key)
+                _LOGGER.error("Could not add history columns, keeping the existing ones: %s", ex)
+        if key in _migration_failed:
+            fields = existing
     with path.open("a", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
         if new_file:

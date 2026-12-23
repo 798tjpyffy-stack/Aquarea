@@ -25,8 +25,11 @@ the shift below normal and the room not warmer than the indoor target, the shift
 goes back to normal so that it restarts on its own (no shift down again until
 the compressor has run). Cold (shared outdoor settings, DEFAULT_OUTDOOR): the
 outdoor temperature only matters when a +1 step is due; at or below cold_threshold
-tuning goes off instead (cold lock: shift back to normal, no up or down steps) until
-the outdoor temperature is back at or above cold_release. The outdoor settings also
+tuning goes off instead (cold lock: shift back to normal, no up steps) until
+the outdoor temperature is back at or above cold_release. During the cold lock the
+shift only goes 1 below normal (not with down_max 0) while the compressor is off and
+the room is warmer than the indoor target, and stays there until the next start or
+max_pause_min. The outdoor settings also
 limit up_max / down_max (shift_range): in full only at or above full_range_from,
 at most 2 at or above range_2_from, else 1 (outdoor reading when a step or shift down is due; a
 shift already beyond the range is kept).
@@ -868,9 +871,40 @@ class Tuner:
         step_possible = st.pop("step_possible", False) if obs.compressor != "ON" else False
         if obs.compressor == "ON":
             st["step_possible"] = (mode == "up" or short) and obs.shift < normal + up_max
+        pause_over = (
+            obs.compressor == "OFF"
+            and obs.shift < normal
+            and s["max_pause_min"]
+            and pause_min is not None
+            and pause_min >= s["max_pause_min"]
+            and obs.indoor is not None
+            and obs.indoor <= s["indoor_target"]
+            and early_off is None
+        )
+        pause_text = (
+            f"compressor off for {pause_min} min ≥ max. pause {s['max_pause_min']} min "
+            f"(indoor {_n(obs.indoor)} °C ≤ {_n(s['indoor_target'])} °C)"
+        )
         cmd: Command | None = None
         if mode == "off":
-            if obs.shift != normal:
+            # no steps in the cold, except one down after a stop with a warm room, kept until the next start
+            low = max(lo, normal - min(down_max, 1))
+            waiting = (
+                low < normal and obs.compressor != "ON" and obs.indoor is not None and not st.get("reset_after_on")
+            )
+            if waiting and pause_over:
+                st["pause_reset"] = pause_key
+                cmd = Command(normal, obs.shift, pause_text)
+            elif waiting and obs.shift == low:
+                live["note"] = f"{why} · room was warm at the stop: shift {low} kept until the next start"
+            elif waiting and obs.compressor == "OFF" and obs.indoor > s["indoor_target"] and not pause_reset:
+                cmd = Command(
+                    low,
+                    obs.shift,
+                    f"{why} · compressor off, indoor {_n(obs.indoor)} °C > {_n(s['indoor_target'])} °C: "
+                    "shift down until the next start",
+                )
+            elif obs.shift != normal:
                 cmd = Command(normal, obs.shift, f"{why}: back to normal shift")
         elif st.get("reset_after_on"):
             cmd = Command(normal, obs.shift, "unit turned on after the shutoff: back to normal shift")
@@ -892,23 +926,9 @@ class Tuner:
             cmd = Command(normal, obs.shift, "compressor started")
         elif obs.compressor == "ON" and obs.shift < normal:  # also retries a skipped/failed start reset
             cmd = Command(normal, obs.shift, "compressor running with the shift below normal")
-        elif (
-            obs.compressor == "OFF"
-            and obs.shift < normal
-            and s["max_pause_min"]
-            and pause_min is not None
-            and pause_min >= s["max_pause_min"]
-            and obs.indoor is not None
-            and obs.indoor <= s["indoor_target"]
-            and early_off is None
-        ):
+        elif pause_over:
             st["pause_reset"] = pause_key
-            cmd = Command(
-                normal,
-                obs.shift,
-                f"compressor off for {pause_min} min ≥ max. pause {s['max_pause_min']} min "
-                f"(indoor {_n(obs.indoor)} °C ≤ {_n(s['indoor_target'])} °C)",
-            )
+            cmd = Command(normal, obs.shift, pause_text)
         elif (
             obs.compressor == "OFF"
             and mode == "down"
@@ -1093,7 +1113,11 @@ class Tuner:
         return {
             "settings": q["settings"],
             "state": {
-                k: st.get(k) for k in ("paused", "commanded", "confirmed", "defrost_lock", "adv_level", "cold_lock")
+                k: st.get(k)
+                for k in (
+                    "paused", "commanded", "confirmed", "defrost_lock", "adv_level", "cold_lock",
+                    "soft_start", "last_defrost",
+                )
             },
             "live": self._quiet_live.get(device_id, {}),
             "commands": {
