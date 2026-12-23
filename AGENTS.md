@@ -20,7 +20,7 @@ operation when it does not cost efficiency.
 
 | Branch | Version line | Data source | Status |
 | --- | --- | --- | --- |
-| `main` | 0.1.x (latest 0.1.72) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
+| `main` | 0.1.x (latest 0.1.73) | Panasonic Aquarea **cloud** via `aioaquarea` (polling) | deployed to HA, pushed |
 | `heishamon` | 0.2.x (latest 0.2.11) | **HeishaMon** over MQTT (local, live) | pushed, not yet deployed (owner deploys it on a weekend) |
 
 - `heishamon` branched from `16d0b43` (daily command limits) and replaced the
@@ -32,7 +32,7 @@ operation when it does not cost efficiency.
   step-up code and texts differ, see below). Bump both versions
   (0.1.N+1 and 0.2.M+1).
 - On the owner's machine `main` is checked out in a separate worktree
-  (`~/Code/copilot-worktrees/leisha/christian-siegl-3stripes-miniature-eureka`),
+  (`~/Code/copilot-worktrees/leisha/christian-siegl-3stripes-scaling-spoon`),
   `heishamon` in `~/Code/leisha`. Same repository, so commits of both are
   visible from either tree.
 
