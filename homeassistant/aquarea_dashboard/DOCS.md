@@ -244,10 +244,14 @@ temperature reported by the unit (checked on every update):
 - **Gentle start in the cold** (on by default): where the cold or defrost rule
   asks for quiet 0, quiet is 3 while the compressor is off and until a run has
   lasted 60 min, because a start with quiet 0 draws about twice the power. Only
-  if it was at least −3 °C during the pause (given up below −4 °C), and not
-  during a defrost or for 12 h after it, as quiet 3 may ice up faster.
+  if it was at least −3 °C during the pause (given up below −4 °C), and not with
+  an icing risk, as quiet 3 may ice up faster: forecast humidity 88 % or more
+  below 1.5 °C (until it is below 85 % or at least 2.5 °C), or a defrost in the
+  last 3 h (12 h without a current forecast). This is decided while the
+  compressor is off; a defrost during the run ends the gentle start.
 
-The quiet level is stored in the history (column `quiet_mode`). When a new
+The quiet level and the forecast humidity are stored in the history (columns
+`quiet_mode`, `outdoor_humidity`). When a new
 version or sensor adds a column, the previous `history.csv` is kept next to it as
 `history.csv.bak-<date-time>`; old backups can be deleted.
 

@@ -122,6 +122,7 @@ async def refresh_report(app: web.Application) -> dict[str, Any]:
     if app[HA_CONFIG] is not None:
         report["ha_sensors"] = await fetch_sensors(app[HA_HTTP], app[HA_CONFIG])
     await app[FORECAST].refresh(app[FORECAST_HTTP], app[HA_CONFIG])
+    report["outdoor_humidity"] = app[FORECAST].humidity_at(dt.datetime.now().astimezone())
     dev = report["devices"][0]
     device_id = dev["info"]["device_id"]
     try:
@@ -226,6 +227,7 @@ def _observe(app: web.Application, report: dict[str, Any], dev: dict[str, Any]) 
         status_ok=bool(status),
         defrost=defrost,
         quiet=_strict_int((status.get("quiet_mode") or {}).get("value")) if isinstance(status.get("quiet_mode"), dict) else None,
+        humidity=fc.humidity_at(now),
         hold_until=compressor.defrost_hold_until(rows, now, defrost),
         cooling=app[COOLING].model(device_id),
         outdoor_path=outdoor_path,

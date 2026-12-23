@@ -34,6 +34,7 @@ FIELDS = [
     "power_out_w",
     "heat_today_kwh",
     "quiet_mode",
+    "outdoor_humidity",
 ]
 NUMERIC_FIELDS = {
     "outdoor_temperature",
@@ -48,6 +49,7 @@ NUMERIC_FIELDS = {
     "power_out_w",
     "heat_today_kwh",
     "quiet_mode",
+    "outdoor_humidity",
 }
 # Home Assistant sensors are stored in extra columns named "ha:<entity_id>".
 HA_PREFIX = "ha:"
@@ -93,6 +95,7 @@ def extract_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             "timestamp": report["generated_at"],
             "device_id": info.get("device_id"),
             "device_name": info.get("name"),
+            "outdoor_humidity": report.get("outdoor_humidity"),
             "operation_status": _enum_name(zone0.get("operation_status")),
             "pump_duty": _enum_name(status.get("pump_duty")),
             "direction": _enum_name(status.get("direction")),
